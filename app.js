@@ -1,0 +1,397 @@
+// PixelReplay — 16x16 DOM pixel studio with grouped undo/redo and time-lapse replay (vanilla JS)
+const SIZE = 16;
+const CELLS = SIZE * SIZE;
+const STORE = 'pixelreplay.v1';
+const PALETTE = ['#16161a', '#ffffff', '#ff5d73', '#ff9f43', '#ffc94a', '#7bd88f', '#2fb67c', '#4ad0e0', '#4a7dff', '#7a5cff', '#c77dff', '#8d6e63'];
+const BASE_STEP_MS = 70;        // time per painted cell at 1x
+const STROKE_GAP_MS = 180;      // pause between strokes at 1x
+
+const $ = (id) => document.getElementById(id);
+const grid = $('grid');
+
+// ---------- state ----------
+let pixels = new Array(CELLS).fill(null);   // the artwork: a colour string or null (empty) per cell
+let undoStack = [];                          // committed actions, oldest first: { id, kind, tool, color, t, changes: [{ i, from, to }] }
+let redoStack = [];
+let tool = 'brush';
+let color = PALETTE[2];
+let nextId = 1;
+
+let stroke = null;      // the action being built while the pointer is down: { ..., byCell: Map(i -> change) }
+let replay = null;      // { token, timer, queue, pos, speed } while a replay runs
+let speed = 1;
+let cursor = 0;         // keyboard cursor cell
+
+// ---------- persistence ----------
+function persist() {
+  try {
+    localStorage.setItem(STORE, JSON.stringify({ pixels, undoStack, redoStack, tool, color, speed, nextId }));
+  } catch { /* storage full or blocked: keep working in memory */ }
+}
+function restore() {
+  try {
+    const s = JSON.parse(localStorage.getItem(STORE) || 'null');
+    if (!s || !Array.isArray(s.pixels) || s.pixels.length !== CELLS) return;
+    const okColor = (c) => c === null || (typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c));
+    const okAction = (a) => a && Array.isArray(a.changes) && a.changes.every((c) => Number.isInteger(c.i) && c.i >= 0 && c.i < CELLS && okColor(c.from) && okColor(c.to));
+    if (!s.pixels.every(okColor)) return;
+    pixels = s.pixels;
+    undoStack = Array.isArray(s.undoStack) ? s.undoStack.filter(okAction) : [];
+    redoStack = Array.isArray(s.redoStack) ? s.redoStack.filter(okAction) : [];
+    if (['brush', 'eraser', 'fill'].includes(s.tool)) tool = s.tool;
+    if (okColor(s.color) && s.color) color = s.color;
+    if ([1, 2, 4].includes(s.speed)) speed = s.speed;
+    nextId = Math.max(Number(s.nextId) || 1, ...undoStack.map((a) => a.id + 1), ...redoStack.map((a) => a.id + 1), 1);
+  } catch { /* corrupted save: start clean */ }
+}
+
+// ---------- grid ----------
+const cells = [];
+function buildGrid() {
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < CELLS; i++) {
+    const c = document.createElement('div');
+    c.className = 'cell';
+    c.dataset.i = String(i);
+    c.setAttribute('role', 'gridcell');
+    cells.push(c);
+    frag.appendChild(c);
+  }
+  grid.appendChild(frag);
+}
+function paintCell(i, c) {
+  const el = cells[i];
+  if (c) { el.style.background = c; el.classList.add('on'); }
+  else { el.style.background = ''; el.classList.remove('on'); }
+}
+function renderAll(src) { for (let i = 0; i < CELLS; i++) paintCell(i, src[i]); }
+
+// ---------- history core ----------
+function recordAction(action) {
+  undoStack.push(action);
+  redoStack = [];                        // a new edit after undo kills the redo branch
+}
+function applyChanges(action, dir) {     // dir 1 = forward (to), -1 = backward (from)
+  const list = dir === 1 ? action.changes : action.changes.slice().reverse();
+  for (const ch of list) { pixels[ch.i] = dir === 1 ? ch.to : ch.from; paintCell(ch.i, pixels[ch.i]); }
+}
+function undo() {
+  if (replay || stroke || !undoStack.length) return;
+  const a = undoStack.pop();
+  applyChanges(a, -1);
+  redoStack.push(a);
+  commit('Undid ' + describe(a));
+}
+function redo() {
+  if (replay || stroke || !redoStack.length) return;
+  const a = redoStack.pop();
+  applyChanges(a, 1);
+  undoStack.push(a);
+  commit('Redid ' + describe(a));
+}
+function commit(msg) {
+  persist();
+  renderUi(msg);
+}
+
+// ---------- painting ----------
+function targetColor() { return tool === 'eraser' ? null : color; }
+
+function beginStroke() {
+  stroke = { id: nextId++, kind: tool === 'eraser' ? 'erase' : 'paint', tool, color: targetColor(), t: Date.now(), changes: [], byCell: new Map() };
+}
+function touch(i) {
+  if (!stroke || i < 0 || i >= CELLS) return;
+  const to = stroke.color;
+  const seen = stroke.byCell.get(i);
+  if (seen) { return; }                                   // same cell twice in one drag: keep its first 'from'
+  if (pixels[i] === to) return;                           // no visible change, nothing to record
+  const ch = { i, from: pixels[i], to };
+  stroke.byCell.set(i, ch);
+  stroke.changes.push(ch);
+  pixels[i] = to;
+  paintCell(i, to);
+}
+function endStroke() {
+  if (!stroke) return;
+  const s = stroke;
+  stroke = null;
+  grid.classList.remove('drawing');
+  if (s.changes.length) {
+    delete s.byCell;
+    recordAction(s);
+    commit(describe(s));
+  } else renderUi();
+}
+function floodFill(start) {
+  const from = pixels[start];
+  const to = targetColor();
+  if (from === to) return;
+  const action = { id: nextId++, kind: 'fill', tool: 'fill', color: to, t: Date.now(), changes: [] };
+  const seen = new Uint8Array(CELLS);
+  const queue = [start];
+  seen[start] = 1;
+  while (queue.length) {                       // breadth-first: the replay spreads out from the click
+    const i = queue.shift();
+    action.changes.push({ i, from: pixels[i], to });
+    const x = i % SIZE, y = (i / SIZE) | 0;
+    const near = [];
+    if (x > 0) near.push(i - 1);
+    if (x < SIZE - 1) near.push(i + 1);
+    if (y > 0) near.push(i - SIZE);
+    if (y < SIZE - 1) near.push(i + SIZE);
+    for (const n of near) if (!seen[n] && pixels[n] === from) { seen[n] = 1; queue.push(n); }
+  }
+  applyChanges(action, 1);
+  recordAction(action);
+  commit(describe(action));
+}
+
+function cellFromPoint(x, y) {
+  const el = document.elementFromPoint(x, y);
+  return el && el.classList && el.classList.contains('cell') && el.parentElement === grid ? Number(el.dataset.i) : -1;
+}
+
+// Event delegation: one set of pointer listeners on the grid container, not 256.
+grid.addEventListener('pointerdown', (e) => {
+  if (replay || e.button > 0) return;
+  const i = cellFromPoint(e.clientX, e.clientY);
+  if (i < 0) return;
+  e.preventDefault();
+  if (stroke) endStroke();
+  cursor = i;
+  if (tool === 'fill') { floodFill(i); return; }
+  beginStroke();
+  grid.classList.add('drawing');
+  try { grid.setPointerCapture(e.pointerId); } catch { /* not capturable: window listeners still end the stroke */ }
+  touch(i);
+});
+grid.addEventListener('pointermove', (e) => {
+  if (!stroke) return;
+  const pts = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
+  (pts.length ? pts : [e]).forEach((p) => touch(cellFromPoint(p.clientX, p.clientY)));
+});
+// End the stroke wherever the button is released, even outside the grid or the window.
+['pointerup', 'pointercancel'].forEach((t) => window.addEventListener(t, endStroke));
+grid.addEventListener('lostpointercapture', endStroke);
+window.addEventListener('blur', endStroke);
+grid.addEventListener('contextmenu', (e) => e.preventDefault());
+
+// Keyboard painting for people without a pointer.
+grid.addEventListener('keydown', (e) => {
+  const moves = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -SIZE, ArrowDown: SIZE };
+  if (moves[e.key] !== undefined) {
+    e.preventDefault();
+    const x = cursor % SIZE;
+    if ((e.key === 'ArrowLeft' && x === 0) || (e.key === 'ArrowRight' && x === SIZE - 1)) return;
+    const n = cursor + moves[e.key];
+    if (n < 0 || n >= CELLS) return;
+    cursor = n;
+    if (e.shiftKey && !replay && tool !== 'fill') { beginStroke(); touch(cursor); endStroke(); }
+    showCursor();
+  } else if ((e.key === ' ' || e.key === 'Enter') && !replay) {
+    e.preventDefault();
+    if (tool === 'fill') floodFill(cursor); else { beginStroke(); touch(cursor); endStroke(); }
+  }
+});
+grid.addEventListener('focus', showCursor);
+grid.addEventListener('blur', () => cells.forEach((c) => c.classList.remove('cursor')));
+function showCursor() {
+  cells.forEach((c) => c.classList.remove('cursor'));
+  if (document.activeElement === grid) cells[cursor].classList.add('cursor');
+}
+
+// ---------- tools & palette ----------
+const toolBtns = [...document.querySelectorAll('.tool')];
+function setTool(t) {
+  tool = t;
+  toolBtns.forEach((b) => b.setAttribute('aria-checked', String(b.dataset.tool === t)));
+  grid.dataset.tool = t;
+  persist();
+}
+toolBtns.forEach((b) => b.addEventListener('click', () => setTool(b.dataset.tool)));
+
+const palette = $('palette');
+PALETTE.forEach((c) => {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'swatch';
+  b.style.background = c;
+  b.dataset.color = c;
+  b.setAttribute('role', 'radio');
+  b.setAttribute('aria-label', 'Colour ' + c);
+  b.addEventListener('click', () => setColor(c));
+  palette.appendChild(b);
+});
+const picker = $('picker');
+picker.addEventListener('input', () => setColor(picker.value));
+function setColor(c, fromUser = true) {
+  color = c.toLowerCase();
+  picker.value = color;
+  $('hex').textContent = color;
+  palette.querySelectorAll('.swatch').forEach((s) => s.setAttribute('aria-checked', String(s.dataset.color === color)));
+  document.documentElement.style.setProperty('--current', color);
+  if (fromUser && tool === 'eraser') setTool('brush');
+  persist();
+}
+
+// ---------- undo/redo buttons & shortcuts ----------
+$('undoBtn').addEventListener('click', undo);
+$('redoBtn').addEventListener('click', redo);
+document.addEventListener('keydown', (e) => {
+  const tag = e.target && e.target.tagName;
+  if (tag === 'INPUT' && e.target.type !== 'color') return;
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && (e.key === 'z' || e.key === 'Z') && !e.shiftKey) { e.preventDefault(); undo(); }
+  else if (mod && (e.key === 'y' || e.key === 'Y' || ((e.key === 'z' || e.key === 'Z') && e.shiftKey))) { e.preventDefault(); redo(); }
+  else if (!mod && !e.altKey && !replay) {
+    if (e.key === 'b' || e.key === 'B') setTool('brush');
+    else if (e.key === 'e' || e.key === 'E') setTool('eraser');
+    else if (e.key === 'f' || e.key === 'F') setTool('fill');
+  }
+});
+
+// ---------- clear & export ----------
+$('clearBtn').addEventListener('click', () => {
+  if (replay) stopReplay('Replay stopped');
+  const changes = [];
+  for (let i = 0; i < CELLS; i++) if (pixels[i] !== null) changes.push({ i, from: pixels[i], to: null });
+  if (!changes.length) { renderUi('Board is already empty'); return; }
+  const action = { id: nextId++, kind: 'clear', tool: 'clear', color: null, t: Date.now(), changes };
+  applyChanges(action, 1);
+  recordAction(action);
+  commit('Cleared the board (Ctrl+Z brings it back)');
+});
+$('exportBtn').addEventListener('click', () => {
+  const scale = 32;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = SIZE * scale;
+  const ctx = cv.getContext('2d');
+  pixels.forEach((c, i) => { if (c) { ctx.fillStyle = c; ctx.fillRect((i % SIZE) * scale, ((i / SIZE) | 0) * scale, scale, scale); } });
+  const a = document.createElement('a');
+  a.download = 'pixelreplay.png';
+  a.href = cv.toDataURL('image/png');
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  renderUi('Exported pixelreplay.png (512×512, transparent background)');
+});
+
+// ---------- replay ----------
+// Reads a snapshot of undoStack (the actions that make the current artwork, oldest first).
+// It draws into a separate display buffer, so the real 'pixels' are never touched during playback.
+const replayBtn = $('replayBtn');
+replayBtn.addEventListener('click', () => (replay ? stopReplay('Replay stopped') : startReplay()));
+document.querySelectorAll('.speed button').forEach((b) => b.addEventListener('click', () => {
+  speed = Number(b.dataset.speed);
+  document.querySelectorAll('.speed button').forEach((x) => x.setAttribute('aria-checked', String(x === b)));
+  persist();                        // a running replay picks the new speed up on its very next step
+}));
+
+function startReplay() {
+  if (!undoStack.length) { renderUi('Paint something first'); return; }
+  endStroke();
+  const steps = [];
+  undoStack.forEach((a, k) => a.changes.forEach((ch, j) => steps.push({ i: ch.i, to: ch.to, strokeStart: j === 0 && k > 0 })));
+  replay = { token: {}, timer: 0, steps, pos: 0, display: new Array(CELLS).fill(null), strokes: undoStack.length };
+  document.body.classList.add('replaying');
+  renderAll(replay.display);
+  renderUi();
+  scheduleStep(replay.token, 400);
+}
+function scheduleStep(token, delay) {
+  replay.timer = setTimeout(() => step(token), delay);
+}
+function step(token) {
+  if (!replay || replay.token !== token) return;          // a stale timer from a stopped replay
+  const s = replay.steps[replay.pos++];
+  replay.display[s.i] = s.to;
+  paintCell(s.i, s.to);
+  cells[s.i].classList.remove('pop');
+  void cells[s.i].offsetWidth;
+  cells[s.i].classList.add('pop');
+  updateProgress();
+  if (replay.pos >= replay.steps.length) { finishReplay(); return; }
+  const next = replay.steps[replay.pos];
+  scheduleStep(token, (next.strokeStart ? STROKE_GAP_MS : BASE_STEP_MS) / speed);
+}
+function finishReplay() {
+  clearTimeout(replay.timer);
+  replay = null;
+  document.body.classList.remove('replaying');
+  renderAll(pixels);                                       // identical to the display buffer by construction
+  renderUi('Replay finished');
+}
+function stopReplay(msg) {
+  if (!replay) return;
+  clearTimeout(replay.timer);
+  replay = null;
+  document.body.classList.remove('replaying');
+  renderAll(pixels);                                       // jump back to the real artwork
+  renderUi(msg);
+}
+
+// ---------- ui ----------
+function describe(a) {
+  const n = a.changes.length;
+  const px = n + ' px';
+  if (a.kind === 'clear') return 'Clear board · ' + px;
+  if (a.kind === 'fill') return 'Fill · ' + px;
+  if (a.kind === 'erase') return 'Erase · ' + px;
+  return 'Stroke · ' + px;
+}
+function updateProgress() {
+  const bar = $('progressBar');
+  const txt = $('progressText');
+  if (replay) {
+    const pct = Math.round((replay.pos / replay.steps.length) * 100);
+    bar.style.width = pct + '%';
+    txt.textContent = 'Replaying ' + replay.pos + ' / ' + replay.steps.length + ' pixels · ' + speed + '×';
+  } else {
+    bar.style.width = '0%';
+    txt.textContent = undoStack.length + ' action' + (undoStack.length === 1 ? '' : 's') + ' recorded' + (redoStack.length ? ' · ' + redoStack.length + ' to redo' : '');
+  }
+}
+let statusTimer = 0;
+function renderUi(msg) {
+  $('undoBtn').disabled = !undoStack.length || !!replay;
+  $('redoBtn').disabled = !redoStack.length || !!replay;
+  replayBtn.querySelector('span').textContent = replay ? 'Stop replay' : 'Replay';
+  replayBtn.classList.toggle('stop', !!replay);
+  replayBtn.disabled = !replay && !undoStack.length;
+  $('replayBadge').hidden = !replay;
+  grid.setAttribute('aria-disabled', String(!!replay));
+  toolBtns.forEach((b) => { b.disabled = !!replay; });
+  $('exportBtn').disabled = !!replay;
+  updateProgress();
+  const log = $('log');
+  log.textContent = '';
+  const items = undoStack.map((a) => ({ a, undone: false })).concat(redoStack.slice().reverse().map((a) => ({ a, undone: true })));
+  items.reverse().slice(0, 40).forEach(({ a, undone }) => {
+    const li = document.createElement('li');
+    if (undone) li.className = 'undone';
+    const sw = document.createElement('span');
+    sw.className = 'sw';
+    if (a.color) sw.style.background = a.color; else sw.classList.add('none');
+    const t = document.createElement('span');
+    t.textContent = describe(a) + (undone ? ' · undone' : '');
+    li.append(sw, t);
+    log.appendChild(li);
+  });
+  $('logEmpty').hidden = items.length > 0;
+  if (msg) {
+    $('status').textContent = msg;
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(() => { $('status').textContent = ''; }, 2600);
+  }
+}
+
+// ---------- boot ----------
+buildGrid();
+restore();
+renderAll(pixels);
+setTool(tool);
+setColor(color, false);
+document.querySelectorAll('.speed button').forEach((x) => x.setAttribute('aria-checked', String(Number(x.dataset.speed) === speed)));
+renderUi();
+window.PixelReplay = { get undoStack() { return undoStack; }, get redoStack() { return redoStack; }, get pixels() { return pixels; }, get replaying() { return !!replay; } };

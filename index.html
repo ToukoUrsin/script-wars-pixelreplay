@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PixelReplay — 16×16 pixel studio with time-lapse replay</title>
+<meta name="description" content="Paint 16×16 pixel art, undo and redo whole strokes, and watch it redraw itself stroke by stroke. Vanilla HTML, CSS and JavaScript.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'%3E%3Crect width='2' height='2' fill='%23ff5d73'/%3E%3Crect x='2' width='2' height='2' fill='%23ffc94a'/%3E%3Crect y='2' width='2' height='2' fill='%234a7dff'/%3E%3Crect x='2' y='2' width='2' height='2' fill='%2316161a'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+    <div>
+      <h1>PixelReplay</h1>
+      <p class="tag">Paint 16×16. Undo whole strokes. Watch it redraw itself.</p>
+    </div>
+  </div>
+  <p class="status" id="status" aria-live="polite"></p>
+</header>
+
+<main class="studio">
+  <section class="tools card" aria-label="Tools">
+    <div class="group" role="radiogroup" aria-label="Tool">
+      <button type="button" class="tool" data-tool="brush" role="radio" aria-checked="true" title="Brush (B)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20c2.5 0 4-1.5 4-3.5S6.5 13 5 14.5 3 18 4 20zM9.5 14.5l9-9a2.1 2.1 0 0 0-3-3l-9 9"/></svg><span>Brush</span><kbd>B</kbd></button>
+      <button type="button" class="tool" data-tool="eraser" role="radio" aria-checked="false" title="Eraser (E)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 20h12M5.5 14.5l7-7 5 5-6 6H8.5z"/></svg><span>Eraser</span><kbd>E</kbd></button>
+      <button type="button" class="tool" data-tool="fill" role="radio" aria-checked="false" title="Paint bucket (F)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11l6-6 7 7-6 6zM11 5 9 3M19 15s2 2.3 2 3.5a2 2 0 0 1-4 0c0-1.2 2-3.5 2-3.5z"/></svg><span>Fill</span><kbd>F</kbd></button>
+    </div>
+    <div class="group">
+      <p class="label" id="palLabel">Colour</p>
+      <div class="palette" id="palette" role="radiogroup" aria-labelledby="palLabel"></div>
+      <label class="custom">
+        <input type="color" id="picker" value="#ff5d73">
+        <span>Custom <code id="hex">#ff5d73</code></span>
+      </label>
+    </div>
+    <div class="group row">
+      <button type="button" class="btn" id="undoBtn" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>Undo</button>
+      <button type="button" class="btn" id="redoBtn" title="Redo (Ctrl+Y)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>Redo</button>
+    </div>
+    <div class="group row">
+      <button type="button" class="btn" id="exportBtn" title="Download as PNG">Export PNG</button>
+      <button type="button" class="btn danger-text" id="clearBtn" title="Clear board (undoable)">Clear board</button>
+    </div>
+  </section>
+
+  <section class="canvas-wrap" aria-label="Canvas">
+    <div class="board card">
+      <div id="grid" class="grid" role="grid" aria-label="16 by 16 pixel canvas. Arrow keys move, Space paints." tabindex="0"></div>
+      <div class="replay-badge" id="replayBadge" hidden><span class="dot"></span>Replaying · editing is paused</div>
+    </div>
+    <p class="hint">Click or drag to paint · arrow keys + Space work too · Ctrl+Z / Ctrl+Y</p>
+  </section>
+
+  <section class="replay card" aria-labelledby="replayTitle">
+    <h2 id="replayTitle">Time-lapse</h2>
+    <p class="sub" id="replaySub">Redraws your art from a blank board, stroke by stroke.</p>
+    <button type="button" class="btn primary wide" id="replayBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg><span>Replay</span></button>
+    <div class="speed" role="radiogroup" aria-label="Replay speed">
+      <button type="button" data-speed="1" role="radio" aria-checked="true">1×</button>
+      <button type="button" data-speed="2" role="radio" aria-checked="false">2×</button>
+      <button type="button" data-speed="4" role="radio" aria-checked="false">4×</button>
+    </div>
+    <div class="progress" aria-hidden="true"><span id="progressBar"></span></div>
+    <p class="progress-text" id="progressText" aria-live="polite">0 strokes recorded</p>
+    <h3>History</h3>
+    <ol class="log" id="log" aria-label="Recorded actions, newest first"></ol>
+    <p class="empty" id="logEmpty">Nothing painted yet.</p>
+  </section>
+</main>
+<footer class="foot">Vanilla HTML, CSS and JavaScript · one pointer listener set on the grid (event delegation) · saved in this browser</footer>
+<script src="app.js" type="module"></script>
+</body>
+</html>
