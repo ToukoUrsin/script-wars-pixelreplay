@@ -26,8 +26,12 @@ let cursor = 0;         // keyboard cursor cell
 function persist() {
   try {
     localStorage.setItem(STORE, JSON.stringify({ pixels, undoStack, redoStack, tool, color, speed, nextId }));
-  } catch { /* storage full or blocked: keep working in memory */ }
+    storageWarned = false;
+  } catch {
+    if (!storageWarned) { storageWarned = true; renderUi('Could not save to this browser (storage full or blocked): your art is kept until you close the tab'); }
+  }
 }
+let storageWarned = false;
 function restore() {
   try {
     const s = JSON.parse(localStorage.getItem(STORE) || 'null');
@@ -68,6 +72,7 @@ function renderAll(src) { for (let i = 0; i < CELLS; i++) paintCell(i, src[i]); 
 
 // ---------- history core ----------
 function recordAction(action) {
+  cleared = null;                        // painting after a clear makes the clear final
   undoStack.push(action);
   redoStack = [];                        // a new edit after undo kills the redo branch
 }
@@ -76,7 +81,8 @@ function applyChanges(action, dir) {     // dir 1 = forward (to), -1 = backward 
   for (const ch of list) { pixels[ch.i] = dir === 1 ? ch.to : ch.from; paintCell(ch.i, pixels[ch.i]); }
 }
 function undo() {
-  if (replay || stroke || !undoStack.length) return;
+  if (replay || stroke) return;
+  if (!undoStack.length) { undoClear(); return; }
   const a = undoStack.pop();
   applyChanges(a, -1);
   redoStack.push(a);
@@ -187,13 +193,17 @@ grid.addEventListener('keydown', (e) => {
     const n = cursor + moves[e.key];
     if (n < 0 || n >= CELLS) return;
     cursor = n;
-    if (e.shiftKey && !replay && tool !== 'fill') { beginStroke(); touch(cursor); endStroke(); }
+    if (e.shiftKey && !replay && tool !== 'fill') {
+      if (!stroke) { beginStroke(); touch(n - moves[e.key]); }   // the stroke starts on the cell you left
+      touch(cursor);                                             // and stays one undo step until Shift is released
+    }
     showCursor();
   } else if ((e.key === ' ' || e.key === 'Enter') && !replay) {
     e.preventDefault();
     if (tool === 'fill') floodFill(cursor); else { beginStroke(); touch(cursor); endStroke(); }
   }
 });
+grid.addEventListener('keyup', (e) => { if (e.key === 'Shift') endStroke(); });
 grid.addEventListener('focus', showCursor);
 grid.addEventListener('blur', () => cells.forEach((c) => c.classList.remove('cursor')));
 function showCursor() {
@@ -252,16 +262,30 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------- clear & export ----------
+// Clear Board starts a new drawing: empty grid, empty history (so Replay starts fresh too).
+// The old drawing is kept in 'cleared' so an Undo right after clearing brings it back.
+let cleared = null;
 $('clearBtn').addEventListener('click', () => {
   if (replay) stopReplay('Replay stopped');
-  const changes = [];
-  for (let i = 0; i < CELLS; i++) if (pixels[i] !== null) changes.push({ i, from: pixels[i], to: null });
-  if (!changes.length) { renderUi('Board is already empty'); return; }
-  const action = { id: nextId++, kind: 'clear', tool: 'clear', color: null, t: Date.now(), changes };
-  applyChanges(action, 1);
-  recordAction(action);
-  commit('Cleared the board (Ctrl+Z brings it back)');
+  endStroke();
+  if (!undoStack.length && !redoStack.length && pixels.every((c) => c === null)) { renderUi('Board is already empty'); return; }
+  cleared = { pixels: pixels.slice(), undoStack, redoStack };
+  pixels = new Array(CELLS).fill(null);
+  undoStack = [];
+  redoStack = [];
+  renderAll(pixels);
+  commit('Board cleared: new drawing (Ctrl+Z brings the old one back)');
 });
+function undoClear() {
+  if (!cleared) return false;
+  pixels = cleared.pixels;
+  undoStack = cleared.undoStack;
+  redoStack = cleared.redoStack;
+  cleared = null;
+  renderAll(pixels);
+  commit('Drawing restored');
+  return true;
+}
 $('exportBtn').addEventListener('click', () => {
   const scale = 32;
   const cv = document.createElement('canvas');
@@ -281,7 +305,12 @@ $('exportBtn').addEventListener('click', () => {
 // Reads a snapshot of undoStack (the actions that make the current artwork, oldest first).
 // It draws into a separate display buffer, so the real 'pixels' are never touched during playback.
 const replayBtn = $('replayBtn');
-replayBtn.addEventListener('click', () => (replay ? stopReplay('Replay stopped') : startReplay()));
+let lastReplayClick = 0;
+replayBtn.addEventListener('click', () => {
+  if (performance.now() - lastReplayClick < 350) return;      // a double-click should not start and stop at once
+  lastReplayClick = performance.now();
+  if (replay) stopReplay('Replay stopped'); else startReplay();
+});
 document.querySelectorAll('.speed button').forEach((b) => b.addEventListener('click', () => {
   speed = Number(b.dataset.speed);
   document.querySelectorAll('.speed button').forEach((x) => x.setAttribute('aria-checked', String(x === b)));
@@ -291,8 +320,13 @@ document.querySelectorAll('.speed button').forEach((b) => b.addEventListener('cl
 function startReplay() {
   if (!undoStack.length) { renderUi('Paint something first'); return; }
   endStroke();
+  // one step = the pixels drawn in one frame of the time-lapse: 1 pixel for brush/eraser strokes,
+  // a batch for a fill (about 10 waves), so a big fill takes about a second instead of 15.
   const steps = [];
-  undoStack.forEach((a, k) => a.changes.forEach((ch, j) => steps.push({ i: ch.i, to: ch.to, strokeStart: j === 0 && k > 0 })));
+  undoStack.forEach((a, k) => {
+    const per = a.kind === 'fill' ? Math.max(1, Math.ceil(a.changes.length / 10)) : 1;
+    for (let j = 0; j < a.changes.length; j += per) steps.push({ cells: a.changes.slice(j, j + per), strokeStart: j === 0 && k > 0 });
+  });
   replay = { token: {}, timer: 0, steps, pos: 0, display: new Array(CELLS).fill(null), strokes: undoStack.length };
   document.body.classList.add('replaying');
   renderAll(replay.display);
@@ -305,11 +339,13 @@ function scheduleStep(token, delay) {
 function step(token) {
   if (!replay || replay.token !== token) return;          // a stale timer from a stopped replay
   const s = replay.steps[replay.pos++];
-  replay.display[s.i] = s.to;
-  paintCell(s.i, s.to);
-  cells[s.i].classList.remove('pop');
-  void cells[s.i].offsetWidth;
-  cells[s.i].classList.add('pop');
+  for (const ch of s.cells) {
+    replay.display[ch.i] = ch.to;
+    paintCell(ch.i, ch.to);
+    cells[ch.i].classList.remove('pop');
+    void cells[ch.i].offsetWidth;
+    cells[ch.i].classList.add('pop');
+  }
   updateProgress();
   if (replay.pos >= replay.steps.length) { finishReplay(); return; }
   const next = replay.steps[replay.pos];
@@ -346,7 +382,7 @@ function updateProgress() {
   if (replay) {
     const pct = Math.round((replay.pos / replay.steps.length) * 100);
     bar.style.width = pct + '%';
-    txt.textContent = 'Replaying ' + replay.pos + ' / ' + replay.steps.length + ' pixels · ' + speed + '×';
+    txt.textContent = 'Replaying step ' + replay.pos + ' / ' + replay.steps.length + ' · ' + speed + '×';
   } else {
     bar.style.width = '0%';
     txt.textContent = undoStack.length + ' action' + (undoStack.length === 1 ? '' : 's') + ' recorded' + (redoStack.length ? ' · ' + redoStack.length + ' to redo' : '');
@@ -354,9 +390,10 @@ function updateProgress() {
 }
 let statusTimer = 0;
 function renderUi(msg) {
-  $('undoBtn').disabled = !undoStack.length || !!replay;
+  $('undoBtn').disabled = (!undoStack.length && !cleared) || !!replay;
   $('redoBtn').disabled = !redoStack.length || !!replay;
   replayBtn.querySelector('span').textContent = replay ? 'Stop replay' : 'Replay';
+  replayBtn.querySelector('path').setAttribute('d', replay ? 'M6 6h12v12H6z' : 'M7 4v16l13-8z');
   replayBtn.classList.toggle('stop', !!replay);
   replayBtn.disabled = !replay && !undoStack.length;
   $('replayBadge').hidden = !replay;

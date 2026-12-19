@@ -12,9 +12,9 @@ Script Wars 2026, Task 02 (Easy). Pure vanilla HTML, CSS and JavaScript on a DOM
 
 ## How to use
 - **Paint:** click a cell or drag across cells. Pick a colour from the palette or the custom colour picker. Tools: **Brush (B)**, **Eraser (E)**, **Fill (F)** (paint bucket).
-- **Undo / Redo:** buttons or **Ctrl+Z / Ctrl+Y** (Cmd on Mac, Ctrl+Shift+Z also redoes). A whole drag is one step.
+- **Undo / Redo:** buttons or **Ctrl+Z / Ctrl+Y** (Cmd on Mac, Ctrl+Shift+Z also redoes). A whole drag is one step (with the keyboard, a Shift+arrow line is one step too).
 - **Replay:** redraws the artwork from a blank grid. Change speed while it runs; **Stop replay** returns to the artwork. Painting, tools, undo/redo and export are disabled during playback.
-- **Clear board:** clears everything as one undoable step (Ctrl+Z brings it back).
+- **Clear board:** starts a new drawing: the grid and its history are emptied, so Replay starts fresh too. Ctrl+Z right after clearing brings the old drawing back.
 - **Export PNG:** downloads a 512×512 PNG with a transparent background.
 - **Keyboard:** focus the grid (Tab), arrow keys move a cursor, Space/Enter paints, Shift+arrow paints while moving.
 - Everything (pixels, undo and redo stacks, tool, colour, speed) is auto-saved to `localStorage`; reload and it is all still there.
@@ -29,7 +29,7 @@ Run locally: serve the folder with any static server (for example `python3 -m ht
 - [x] The redo stack is cleared whenever a new edit is recorded after undoing (`recordAction`).
 - [x] Every paint action is recorded in order; **Replay** animates the artwork from a blank grid.
 - [x] 3 replay speeds (1×, 2×, 4×), switchable mid-replay; editing is blocked while it plays.
-- [x] Artwork and history persist in `localStorage` across reloads; **Clear board** button.
+- [x] Artwork and history persist in `localStorage` across reloads (a warning appears if the browser refuses to save); **Clear board** button.
 - [x] Optional: Paint Bucket (flood fill) and Export to PNG.
 - [x] Zero console errors (Playwright run: drag strokes, release outside the grid, back-and-forth drag, undo/redo, redo branch cleared, eraser, replay with speed change, input during replay, Clear during replay, reload, fill, export, 390 px width).
 - [x] This README: data structures, screenshots, live deploy.
@@ -39,25 +39,25 @@ Run locally: serve the folder with any static server (for example `python3 -m ht
 pixels    // Array(256): '#rrggbb' or null (empty)
 undoStack // committed actions, oldest first
 redoStack // undone actions, most recent last
-// one action = one drag stroke, one click, one fill or one clear:
-{ id: 7, kind: 'paint' | 'erase' | 'fill' | 'clear', tool, color, t: 1766170000000,
+// one action = one drag stroke, one click or one fill:
+{ id: 7, kind: 'paint' | 'erase' | 'fill', tool, color, t: 1766170000000,
   changes: [ { i: 226, from: null, to: '#4a7dff' }, { i: 227, from: null, to: '#4a7dff' }, ... ] }
 ```
 - **Undo** pops an action and writes every `from` back (in reverse order); **redo** writes every `to` again. Because each change stores both colours, undo is exact even when a stroke painted over other colours.
-- **Replay** flattens the undo stack into a list of single-pixel steps and plays them into a separate display buffer.
+- **Replay** flattens the undo stack into a list of steps (one pixel per step for brush and eraser strokes, a fill in about 10 growing waves) and plays them into a separate display buffer.
 
 ## README questions
 
 ### Q1. Dragging across 5 cells in one go: what is pushed to undoStack? And if the pointer passes the same cell twice?
-- `beginStroke` ([app.js](app.js#L100)) starts one action `{ id, kind, tool, color, t, changes: [], byCell: new Map() }` on `pointerdown`.
-- Every `pointermove` (including coalesced events, so fast drags do not skip cells) calls `touch(i)` ([app.js](app.js#L103)). The first time a cell is touched it pushes `{ i, from: pixels[i], to: color }` and remembers it in `byCell`.
+- `beginStroke` ([app.js](app.js#L106)) starts one action `{ id, kind, tool, color, t, changes: [], byCell: new Map() }` on `pointerdown`.
+- Every `pointermove` (including coalesced events, so fast drags do not skip cells) calls `touch(i)` ([app.js](app.js#L109)). The first time a cell is touched it pushes `{ i, from: pixels[i], to: color }` and remembers it in `byCell`.
 - If the drag comes back to a cell, `byCell.get(i)` already exists and `touch` returns early, so the cell's **original** `from` colour is never overwritten by the stroke's own colour. Cells that already have the target colour are skipped (no empty changes).
-- On `pointerup` (anywhere, [app.js](app.js#L175)) `endStroke` ([app.js](app.js#L115)) drops the helper map and calls `recordAction` ([app.js](app.js#L70)): **one** object goes on `undoStack` with 5 entries in `changes`, and `redoStack` is emptied. Checked in the test: dragging 226 → 227 → 228 → 227 → 226 → 229 records exactly `[226, 227, 228, 229]`, each with `from: null`.
+- On `pointerup` (anywhere, [app.js](app.js#L181)) `endStroke` ([app.js](app.js#L121)) drops the helper map and calls `recordAction` ([app.js](app.js#L74)): **one** object goes on `undoStack` with 5 entries in `changes`, and `redoStack` is emptied. Checked in the test: dragging 226 → 227 → 228 → 227 → 226 → 229 records exactly `[226, 227, 228, 229]`, each with `from: null`.
 
 ### Q2. Does replay read undoStack or a separate log? What happens on a speed change or Clear Board mid-replay?
-- It reads **undoStack**: `startReplay` ([app.js](app.js#L291)) copies it into a flat list of steps `{ i, to, strokeStart }`. The undo stack is exactly the list of actions that produce the current picture (undone actions sit in the redo stack and are not replayed), so the replay always ends on the artwork you see. Steps draw into `replay.display`, a separate buffer; the real `pixels` are not touched.
-- Each step is a `setTimeout` whose delay is computed when it is scheduled: `(strokeStart ? 180 : 70) / speed` ([app.js](app.js#L305)). The speed buttons ([app.js](app.js#L285)) only set `speed`, so a change takes effect on the very next pixel, without restarting.
-- Clear Board during a replay ([app.js](app.js#L255)) first calls `stopReplay` ([app.js](app.js#L325)): it clears the pending timer, sets `replay = null` and redraws the real `pixels`. Each step also checks a per-replay `token`, so a timer that fires late from an old replay does nothing. Then the clear runs as a normal undoable action on the real artwork.
+- It reads **undoStack**: `startReplay` ([app.js](app.js#L320)) copies it into a flat list of steps `{ cells: [{ i, to }], strokeStart }`. The undo stack is exactly the list of actions that produce the current picture (undone actions sit in the redo stack and are not replayed), so the replay always ends on the artwork you see. Steps draw into `replay.display`, a separate buffer; the real `pixels` are not touched.
+- Each step is a `setTimeout` whose delay is computed when it is scheduled: `(strokeStart ? 180 : 70) / speed` ([app.js](app.js#L339)). The speed buttons ([app.js](app.js#L314)) only set `speed`, so a change takes effect on the very next pixel, without restarting.
+- Clear Board during a replay ([app.js](app.js#L268)) first calls `stopReplay` ([app.js](app.js#L361)): it clears the pending timer, sets `replay = null` and redraws the real `pixels`. Each step also checks a per-replay `token`, so a timer that fires late from an old replay does nothing. Then the clear starts a new drawing (empty grid, empty undo and redo stacks); the old drawing is kept aside so an Undo right after the clear restores it, and the next paint action drops it.
 
 ## Limits
 - Saved in this browser only. History is unlimited in memory; `localStorage` (about 5 MB) holds thousands of strokes on a 16×16 board.
