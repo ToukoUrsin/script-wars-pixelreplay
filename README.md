@@ -23,7 +23,7 @@ Script Wars 2026, Task 02 (Easy). Pure vanilla HTML, CSS and JavaScript on a DOM
 - **Keyboard:** focus the grid (Tab), arrow keys move a cursor, Space/Enter paints, Shift+arrow paints while moving.
 - Everything (pixels, undo and redo stacks, tool, colour, speed) is auto-saved to `localStorage`; reload and it is all still there.
 
-Run locally: serve the folder with any static server (for example `python3 -m http.server`), because `app.js` is an ES module.
+Run locally: open `index.html` directly, or serve the folder with any static server.
 
 ## User stories
 - [x] 16×16 grid built with CSS Grid (`repeat(16, 1fr)`); one set of pointer listeners on the grid container (event delegation), not 256.
@@ -32,7 +32,7 @@ Run locally: serve the folder with any static server (for example `python3 -m ht
 - [x] Undo and Redo buttons plus Ctrl+Z / Ctrl+Y.
 - [x] The redo stack is cleared whenever a new edit is recorded after undoing (`recordAction`).
 - [x] Every paint action is recorded in order; **Replay** animates the artwork from a blank grid.
-- [x] 3 replay speeds (1×, 2×, 4×), switchable mid-replay; editing is blocked while it plays (grid, tools, palette, colour picker, undo/redo, export).
+- [x] 3 replay speeds (1×, 2×, 4×), switchable mid-replay; editing is blocked while it plays (grid, tools, palette, colour picker, undo/redo, export, Clear Board).
 - [x] Artwork and history persist in `localStorage` across reloads (a warning appears if the browser refuses to save); **Clear board** button.
 - [x] Optional: Paint Bucket (flood fill) and Export to PNG.
 - [x] `index.html` and `style.css` pass the W3C Nu validator with 0 errors and 0 warnings (checked 19.12.2026; reproduce with `curl -s -H "Content-Type: text/html; charset=utf-8" --data-binary @index.html "https://validator.w3.org/nu/?out=json"`, and the same with `text/css` for `style.css`: both return an empty `messages` list).
@@ -62,7 +62,7 @@ redoStack // undone actions, most recent last
 ### Q2. Does replay read undoStack or a separate log? What happens on a speed change or Clear Board mid-replay?
 - It reads **undoStack**: `startReplay` ([app.js](app.js#L353)) copies it into a flat list of steps `{ cells: [{ i, to }], strokeStart }`. The undo stack is exactly the list of actions that produce the current picture (undone actions sit in the redo stack and are not replayed), so the replay always ends on the artwork you see. Steps draw into `replay.display`, a separate buffer; the real `pixels` are not touched.
 - Each step is a `setTimeout` whose delay is computed when it is scheduled: `(strokeStart ? 180 : 70) / speed` ([app.js](app.js#L385)). The speed buttons ([app.js](app.js#L347)) only set `speed`, so a change takes effect on the very next pixel, without restarting.
-- Clear Board during a replay ([app.js](app.js#L301)) first calls `stopReplay` ([app.js](app.js#L394)): it clears the pending timer, sets `replay = null` and redraws the real `pixels`. Each step also checks a per-replay `token`, so a timer that fires late from an old replay does nothing. Then the clear starts a new drawing (empty grid, empty undo and redo stacks); the old drawing is kept aside (and saved) so an Undo right after the clear restores it, and the next paint action drops it.
+- **Clear Board** is disabled while a replay plays (like every other editing control), so the replay always finishes or is stopped first. Its handler still calls `stopReplay` ([app.js](app.js#L394)) as a guard: that clears the pending timer, sets `replay = null` and redraws the real `pixels`; each step also checks a per-replay `token`, so a timer that fires late from an old replay does nothing. Then the clear starts a new drawing (empty grid, empty undo and redo stacks); the old drawing is kept aside (and saved) so an Undo right after the clear restores it, and the next paint action drops it.
 
 ## Tests
 `tests/e2e.py` drives the app in headless Chromium and prints a JSON report (every user story above plus the console log). Development only, the page never loads it: `pip install playwright && playwright install chromium`, then `python3 tests/e2e.py . /tmp/out` (or add the live URL as a third argument).

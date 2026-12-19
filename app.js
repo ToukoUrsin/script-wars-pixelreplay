@@ -434,6 +434,7 @@ function renderUi(msg) {
   palette.querySelectorAll('.swatch').forEach((s) => { s.disabled = !!replay; });
   picker.disabled = !!replay;
   $('exportBtn').disabled = !!replay;
+  $('clearBtn').disabled = !!replay;          // Stop the replay first; nothing on the board can be edited while it plays
   updateProgress();
   const log = $('log');
   log.textContent = '';

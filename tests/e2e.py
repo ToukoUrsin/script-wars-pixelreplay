@@ -103,6 +103,8 @@ with sync_playwright() as p:
     res['dom_matches'] = pg.evaluate("[...document.querySelectorAll('.cell')].every((c,i)=> (PixelReplay.pixels[i]===null) === !c.classList.contains('on'))")
     # clear during replay
     pg.click('#replayBtn'); pg.wait_for_timeout(500)
+    res['clear_disabled_during_replay'] = pg.is_disabled('#clearBtn')
+    pg.wait_for_timeout(400); pg.click('#replayBtn'); pg.wait_for_timeout(200)
     pg.click('#clearBtn'); pg.wait_for_timeout(300)
     res['clear_during_replay'] = [pg.evaluate("PixelReplay.replaying"), pg.evaluate("PixelReplay.pixels.filter(Boolean).length"), pg.evaluate("PixelReplay.undoStack.length")]
     pg.keyboard.press('Control+z')
