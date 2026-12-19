@@ -2,6 +2,10 @@
 
 **Live:** https://toukoursin.github.io/script-wars-pixelreplay/
 
+![Painting a heart with drag strokes, a fill, undo/redo, then the 4× time-lapse replay.](docs/demo.gif)
+
+*Painting a heart with drag strokes, a fill, undo/redo, then the 4× time-lapse replay. (recorded from the live site.)*
+
 Paint 16×16 pixel art with click or drag, undo and redo whole strokes, and press **Replay** to watch the picture redraw itself from a blank board, stroke by stroke, at 1×, 2× or 4×.
 
 Script Wars 2026, Task 02 (Easy). Pure vanilla HTML, CSS and JavaScript on a DOM grid (no canvas for drawing), no libraries, no build step.
