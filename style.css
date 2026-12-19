@@ -34,7 +34,8 @@ h1 { margin: 0; font-size: 24px; letter-spacing: -0.02em; }
 .tool:disabled { opacity: .4; cursor: not-allowed; }
 .palette { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
 .swatch { aspect-ratio: 1; border-radius: 8px; border: 1px solid rgba(0, 0, 0, .12); cursor: pointer; padding: 0; transition: transform .1s; }
-.swatch:hover { transform: scale(1.08); }
+.swatch:hover:not(:disabled) { transform: scale(1.08); }
+.swatch:disabled, .custom input:disabled { opacity: .4; cursor: not-allowed; }
 .swatch[aria-checked="true"] { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ink); }
 .custom { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 13px; color: var(--muted); cursor: pointer; }
 .custom input { width: 34px; height: 34px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: none; cursor: pointer; }

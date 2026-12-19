@@ -21,11 +21,12 @@ let stroke = null;      // the action being built while the pointer is down: { .
 let replay = null;      // { token, timer, queue, pos, speed } while a replay runs
 let speed = 1;
 let cursor = 0;         // keyboard cursor cell
+let cleared = null;     // the drawing that Clear Board replaced, kept for one Undo (also saved)
 
 // ---------- persistence ----------
 function persist() {
   try {
-    localStorage.setItem(STORE, JSON.stringify({ pixels, undoStack, redoStack, tool, color, speed, nextId }));
+    localStorage.setItem(STORE, JSON.stringify({ pixels, undoStack, redoStack, tool, color, speed, nextId, cleared }));
     storageWarned = false;
   } catch {
     if (!storageWarned) { storageWarned = true; renderUi('Could not save to this browser (storage full or blocked): your art is kept until you close the tab'); }
@@ -45,6 +46,9 @@ function restore() {
     if (['brush', 'eraser', 'fill'].includes(s.tool)) tool = s.tool;
     if (okColor(s.color) && s.color) color = s.color;
     if ([1, 2, 4].includes(s.speed)) speed = s.speed;
+    if (s.cleared && Array.isArray(s.cleared.pixels) && s.cleared.pixels.length === CELLS && s.cleared.pixels.every(okColor) && Array.isArray(s.cleared.undoStack)) {
+      cleared = { pixels: s.cleared.pixels, undoStack: s.cleared.undoStack.filter(okAction), redoStack: Array.isArray(s.cleared.redoStack) ? s.cleared.redoStack.filter(okAction) : [] };
+    }
     nextId = Math.max(Number(s.nextId) || 1, ...undoStack.map((a) => a.id + 1), ...redoStack.map((a) => a.id + 1), 1);
   } catch { /* corrupted save: start clean */ }
 }
@@ -125,6 +129,7 @@ function endStroke() {
   grid.classList.remove('drawing');
   if (s.changes.length) {
     delete s.byCell;
+    delete s.lastCell;
     recordAction(s);
     commit(describe(s));
   } else renderUi();
@@ -171,11 +176,39 @@ grid.addEventListener('pointerdown', (e) => {
   grid.classList.add('drawing');
   try { grid.setPointerCapture(e.pointerId); } catch { /* not capturable: window listeners still end the stroke */ }
   touch(i);
+  stroke.lastCell = i;
 });
+// Fill every cell on the straight line between two cells (Bresenham), so a fast drag never leaves gaps
+// even when the browser delivers only a few pointer samples.
+function touchLine(from, to) {
+  let x0 = from % SIZE, y0 = (from / SIZE) | 0;
+  const x1 = to % SIZE, y1 = (to / SIZE) | 0;
+  const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+  let err = dx + dy;
+  for (;;) {
+    touch(y0 * SIZE + x0);
+    if (x0 === x1 && y0 === y1) break;
+    const e2 = 2 * err;
+    if (e2 >= dy) { err += dy; x0 += sx; }
+    if (e2 <= dx) { err += dx; y0 += sy; }
+  }
+}
+function cellFromPointClamped(x, y) {
+  const r = grid.getBoundingClientRect();
+  if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) return -1;
+  const cx = Math.min(SIZE - 1, Math.floor(((x - r.left) / r.width) * SIZE));
+  const cy = Math.min(SIZE - 1, Math.floor(((y - r.top) / r.height) * SIZE));
+  return cy * SIZE + cx;
+}
 grid.addEventListener('pointermove', (e) => {
   if (!stroke) return;
   const pts = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
-  (pts.length ? pts : [e]).forEach((p) => touch(cellFromPoint(p.clientX, p.clientY)));
+  for (const p of (pts.length ? pts : [e])) {
+    const i = cellFromPointClamped(p.clientX, p.clientY);
+    if (i < 0) { stroke.lastCell = -1; continue; }            // left the grid: do not draw a line back in from the edge
+    if (stroke.lastCell >= 0 && stroke.lastCell !== i) touchLine(stroke.lastCell, i); else touch(i);
+    stroke.lastCell = i;
+  }
 });
 // End the stroke wherever the button is released, even outside the grid or the window.
 ['pointerup', 'pointercancel'].forEach((t) => window.addEventListener(t, endStroke));
@@ -250,7 +283,7 @@ $('undoBtn').addEventListener('click', undo);
 $('redoBtn').addEventListener('click', redo);
 document.addEventListener('keydown', (e) => {
   const tag = e.target && e.target.tagName;
-  if (tag === 'INPUT' && e.target.type !== 'color') return;
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
   const mod = e.ctrlKey || e.metaKey;
   if (mod && (e.key === 'z' || e.key === 'Z') && !e.shiftKey) { e.preventDefault(); undo(); }
   else if (mod && (e.key === 'y' || e.key === 'Y' || ((e.key === 'z' || e.key === 'Z') && e.shiftKey))) { e.preventDefault(); redo(); }
@@ -264,7 +297,6 @@ document.addEventListener('keydown', (e) => {
 // ---------- clear & export ----------
 // Clear Board starts a new drawing: empty grid, empty history (so Replay starts fresh too).
 // The old drawing is kept in 'cleared' so an Undo right after clearing brings it back.
-let cleared = null;
 $('clearBtn').addEventListener('click', () => {
   if (replay) stopReplay('Replay stopped');
   endStroke();
@@ -371,7 +403,6 @@ function stopReplay(msg) {
 function describe(a) {
   const n = a.changes.length;
   const px = n + ' px';
-  if (a.kind === 'clear') return 'Clear board · ' + px;
   if (a.kind === 'fill') return 'Fill · ' + px;
   if (a.kind === 'erase') return 'Erase · ' + px;
   return 'Stroke · ' + px;
@@ -399,6 +430,8 @@ function renderUi(msg) {
   $('replayBadge').hidden = !replay;
   grid.setAttribute('aria-disabled', String(!!replay));
   toolBtns.forEach((b) => { b.disabled = !!replay; });
+  palette.querySelectorAll('.swatch').forEach((s) => { s.disabled = !!replay; });
+  picker.disabled = !!replay;
   $('exportBtn').disabled = !!replay;
   updateProgress();
   const log = $('log');
