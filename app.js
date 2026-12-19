@@ -61,7 +61,6 @@ function buildGrid() {
     const c = document.createElement('div');
     c.className = 'cell';
     c.dataset.i = String(i);
-    c.setAttribute('role', 'gridcell');
     cells.push(c);
     frag.appendChild(c);
   }
@@ -85,7 +84,8 @@ function applyChanges(action, dir) {     // dir 1 = forward (to), -1 = backward 
   for (const ch of list) { pixels[ch.i] = dir === 1 ? ch.to : ch.from; paintCell(ch.i, pixels[ch.i]); }
 }
 function undo() {
-  if (replay || stroke) return;
+  if (replay) return;
+  if (stroke) endStroke();          // Ctrl+Z in the middle of a drag: finish the stroke, then undo it
   if (!undoStack.length) { undoClear(); return; }
   const a = undoStack.pop();
   applyChanges(a, -1);
@@ -93,7 +93,8 @@ function undo() {
   commit('Undid ' + describe(a));
 }
 function redo() {
-  if (replay || stroke || !redoStack.length) return;
+  if (stroke) endStroke();
+  if (replay || !redoStack.length) return;
   const a = redoStack.pop();
   applyChanges(a, 1);
   undoStack.push(a);
@@ -238,7 +239,7 @@ grid.addEventListener('keydown', (e) => {
 });
 grid.addEventListener('keyup', (e) => { if (e.key === 'Shift') endStroke(); });
 grid.addEventListener('focus', showCursor);
-grid.addEventListener('blur', () => cells.forEach((c) => c.classList.remove('cursor')));
+grid.addEventListener('blur', () => { endStroke(); cells.forEach((c) => c.classList.remove('cursor')); });
 function showCursor() {
   cells.forEach((c) => c.classList.remove('cursor'));
   if (document.activeElement === grid) cells[cursor].classList.add('cursor');
