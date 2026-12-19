@@ -55,7 +55,6 @@ h1 { margin: 0; font-size: 24px; letter-spacing: -0.02em; }
 .board { position: relative; padding: 14px; width: 100%; max-width: 600px; }
 .grid { display: grid; grid-template-columns: repeat(16, 1fr); aspect-ratio: 1; width: 100%; border-radius: 8px; overflow: hidden; user-select: none; -webkit-user-select: none; touch-action: none; cursor: crosshair; background: #fbfbf9; box-shadow: 0 0 0 1px var(--line); }
 .grid[data-tool="fill"] { cursor: cell; }
-.grid[data-tool="eraser"] { cursor: not-allowed; cursor: crosshair; }
 .cell { box-shadow: inset -1px -1px 0 rgba(22, 22, 26, .07); }
 .cell:nth-child(32n+1), .cell:nth-child(32n+3), .cell:nth-child(32n+5), .cell:nth-child(32n+7), .cell:nth-child(32n+9), .cell:nth-child(32n+11), .cell:nth-child(32n+13), .cell:nth-child(32n+15),
 .cell:nth-child(32n+18), .cell:nth-child(32n+20), .cell:nth-child(32n+22), .cell:nth-child(32n+24), .cell:nth-child(32n+26), .cell:nth-child(32n+28), .cell:nth-child(32n+30), .cell:nth-child(32n+32) { background-color: #f3f2ed; }

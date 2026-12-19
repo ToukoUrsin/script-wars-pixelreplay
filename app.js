@@ -284,11 +284,11 @@ $('undoBtn').addEventListener('click', undo);
 $('redoBtn').addEventListener('click', redo);
 document.addEventListener('keydown', (e) => {
   const tag = e.target && e.target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
   const mod = e.ctrlKey || e.metaKey;
+  if ((tag === 'INPUT' && !(e.target.type === 'color' && mod)) || tag === 'TEXTAREA') return;   // the colour picker still gets Ctrl+Z / Ctrl+Y
   if (mod && (e.key === 'z' || e.key === 'Z') && !e.shiftKey) { e.preventDefault(); undo(); }
   else if (mod && (e.key === 'y' || e.key === 'Y' || ((e.key === 'z' || e.key === 'Z') && e.shiftKey))) { e.preventDefault(); redo(); }
-  else if (!mod && !e.altKey && !replay) {
+  else if (!mod && !e.altKey && !replay && tag !== 'INPUT') {
     if (e.key === 'b' || e.key === 'B') setTool('brush');
     else if (e.key === 'e' || e.key === 'E') setTool('eraser');
     else if (e.key === 'f' || e.key === 'F') setTool('fill');
